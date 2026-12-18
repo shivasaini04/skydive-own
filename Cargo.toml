@@ -1,0 +1,3 @@
+[workspace]
+members = ["hands", "mcp", "percept"]
+resolver = "2"

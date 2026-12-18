@@ -1,0 +1,4 @@
+target/
+hands/token.json
+hands/NEED_USER_CONSENT.md
+*.log

@@ -1,0 +1,19 @@
+[package]
+name = "mcp"
+version = "0.1.0"
+edition = "2021"
+
+[[bin]]
+name = "skymcp"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1"
+base64 = "0.22"
+image = { version = "0.25", default-features = false, features = ["jpeg"] }
+jpeg-encoder = "0.6"
+libc = "0.2"
+percept = { path = "../percept" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["full"] }
