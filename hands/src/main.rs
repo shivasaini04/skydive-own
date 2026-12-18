@@ -447,6 +447,21 @@ async fn wait_type_settle(shared_frame: &SharedFrame) {
     let _ = shared_frame.wait_stable(120, 600, 1).await;
 }
 
+/// Runs a wait, returning early if an abort arrives after `my_seq` was read.
+async fn unless_aborted<F: std::future::Future>(state: &AppState, my_seq: u64, wait: F) {
+    let notified = state.abort_notify.notified();
+    tokio::pin!(notified);
+    // Register before checking the counter so an abort in between is not missed.
+    notified.as_mut().enable();
+    if state.abort_seq.load(Ordering::Acquire) != my_seq {
+        return;
+    }
+    tokio::select! {
+        _ = notified => {}
+        _ = wait => {}
+    }
+}
+
 async fn release_held(portal: &PortalSession, held_buttons: &mut Vec<i32>, held_keys: &mut Vec<i32>) {
     for &k in held_keys.iter().rev() {
         let _ = portal.keysym(k, false).await;
@@ -522,7 +537,7 @@ async fn execute_actions(
             match act {
                 Action::WaitChange { timeout_ms } => {
                     let cur = state.shared_frame.current_id().await;
-                    let _ = state.shared_frame.wait_for_change(cur, *timeout_ms).await;
+                    unless_aborted(state, my_seq, state.shared_frame.wait_for_change(cur, *timeout_ms)).await;
                 }
                 Action::WaitStable { quiet_ms, .. } => {
                     tokio::time::sleep(Duration::from_millis((*quiet_ms).min(20))).await;
@@ -657,17 +672,14 @@ async fn execute_actions(
                 Action::WaitChange { timeout_ms } => {
                     last_was_wait = true;
                     let cur = state.shared_frame.current_id().await;
-                    let _ = state.shared_frame.wait_for_change(cur, *timeout_ms).await;
+                    unless_aborted(state, my_seq, state.shared_frame.wait_for_change(cur, *timeout_ms)).await;
                 }
                 Action::WaitStable {
                     quiet_ms,
                     timeout_ms,
                 } => {
                     last_was_wait = true;
-                    let _ = state
-                        .shared_frame
-                        .wait_stable(*quiet_ms, *timeout_ms, DEFAULT_STABLE_THRESHOLD)
-                        .await;
+                    unless_aborted(state, my_seq, state.shared_frame.wait_stable(*quiet_ms, *timeout_ms, DEFAULT_STABLE_THRESHOLD)).await;
                 }
                 Action::OpenUrl {
                     url,
@@ -693,10 +705,7 @@ async fn execute_actions(
                         return Ok(());
                     }
                     send_key_combo(&portal, &mut held_keys, "Return").await?;
-                    let _ = state
-                        .shared_frame
-                        .wait_stable(*quiet_ms, *timeout_ms, DEFAULT_STABLE_THRESHOLD)
-                        .await;
+                    unless_aborted(state, my_seq, state.shared_frame.wait_stable(*quiet_ms, *timeout_ms, DEFAULT_STABLE_THRESHOLD)).await;
                 }
             }
             Ok(())
