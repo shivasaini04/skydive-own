@@ -64,6 +64,9 @@ pub struct TreeSnapshot {
     pub elements: Vec<UiElement>,
     pub elapsed_ms: f64,
     pub truncated: bool,
+    /// Set when the window was picked by default: titles of the other app windows.
+    #[serde(default)]
+    pub other_windows: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -616,7 +619,9 @@ async fn collect_snapshot(
         }
     }
 
-    // Default to the single focused/active window unless explicit all/window/app filter is given
+    // Default to the single focused/active window unless explicit all/window/app filter is given.
+    // AT-SPI focus states can be stale on Wayland, so report what else could have been meant.
+    let mut other_windows: Vec<String> = Vec::new();
     let selected: Vec<WinCandidate> = if explicit_all || win_filter.is_some() || opts.app.is_some() {
         candidates
     } else {
@@ -631,15 +636,19 @@ async fn collect_snapshot(
             &app_wins
         };
 
-        if let Some((f_dest, f_path)) = find_focused_window(conn, pool).await {
-            if let Some(w) = pool.iter().find(|w| w.dest == f_dest && w.path == f_path) {
-                vec![w.clone()]
-            } else {
-                select_fallback_active(pool)
-            }
-        } else {
-            select_fallback_active(pool)
-        }
+        let focused = find_focused_window(conn, pool).await;
+        let chosen = match focused
+            .and_then(|(d, p)| pool.iter().find(|w| w.dest == d && w.path == p))
+        {
+            Some(w) => vec![w.clone()],
+            None => select_fallback_active(pool),
+        };
+        other_windows = pool
+            .iter()
+            .filter(|w| !chosen.iter().any(|c| c.dest == w.dest && c.path == w.path))
+            .map(|w| truncate_str(&w.title, 60))
+            .collect();
+        chosen
     };
 
     let mut windows = Vec::with_capacity(selected.len());
@@ -817,6 +826,7 @@ async fn collect_snapshot(
         elements,
         elapsed_ms: t0.elapsed().as_secs_f64() * 1000.0,
         truncated,
+        other_windows,
     })
 }
 
@@ -847,6 +857,12 @@ pub fn format_compact(snap: &TreeSnapshot) -> String {
         lines.push(format!(
             "win: {} ({}) ({},{},{},{}){}{}",
             w.title, w.app, w.rect.x, w.rect.y, w.rect.w, w.rect.h, act, warn
+        ));
+    }
+    if !snap.other_windows.is_empty() {
+        lines.push(format!(
+            "note: the focused window is a guess. Check it is the one on screen; if not, pass `window`. Others: {}",
+            snap.other_windows.join(" | ")
         ));
     }
     for el in &snap.elements {

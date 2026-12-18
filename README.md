@@ -37,6 +37,7 @@ claude mcp add skymcp -- "$PWD/target/release/skymcp"
 
 ## Limits
 
+- The focused window can be guessed wrong. On GNOME Wayland, apps (Chrome especially) may report stale focus, and GNOME does not tell ordinary programs which window is in front. `read` then lists the other windows; pass `window` (part of its title) to `read` or `act`, and keep that window in front.
 - In a simple form test it was slower than a browser extension. Use it for desktop apps, and a browser tool for websites.
 - Text reading depends on each app's accessibility support.
 

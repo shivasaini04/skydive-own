@@ -137,6 +137,7 @@ pub fn tools_list() -> Value {
                                 "required": ["t"]
                             }
                         },
+                        "window": { "type": "string", "description": "Window title filter used to find `text` targets. Use it when `read` picks the wrong window. The window must be in front: clicks go to whatever is on screen." },
                         "then_read": { "type": "boolean", "default": true, "description": "Return a compact AT-SPI text diff after executing the batch (default true)." },
                         "then_screen": { "type": "boolean", "default": false, "description": "Return a fresh screen image after executing the batch (default false)." },
                         "settle_ms": { "type": "integer", "default": 900, "description": "Max ms to wait for frame-diff settle when explicitly specified (0 skips extra wait)." },
@@ -156,6 +157,7 @@ pub fn tools_list() -> Value {
                             "type": "array",
                             "items": { "type": "object" }
                         },
+                        "window": { "type": "string", "description": "Window title filter used to find `text` targets." },
                         "every": { "type": "boolean", "default": true, "description": "Capture a small frame after every action (default true)." }
                     },
                     "required": ["actions"]
@@ -175,6 +177,7 @@ async fn resolve_target_coords(
     state: &mut AppState,
     ref_id: Option<usize>,
     text_query: Option<&str>,
+    window: Option<&str>,
 ) -> Result<(i32, i32)> {
     state.load_snap_if_needed();
     if let Some(r) = ref_id {
@@ -190,12 +193,17 @@ async fn resolve_target_coords(
     }
 
     if let Some(q) = text_query {
-        if let Some(snap) = &state.last_snap {
+        // A named window is always read fresh: the cached snapshot may be another window.
+        if let Some(snap) = state.last_snap.as_ref().filter(|_| window.is_none()) {
             if let Some(el) = resolve_text(snap, q) {
                 return Ok((el.cx, el.cy));
             }
         }
-        let snap = state.atspi.snapshot(&ReadOptions::default()).await?;
+        let opts = ReadOptions {
+            window: window.map(str::to_string),
+            ..ReadOptions::default()
+        };
+        let snap = state.atspi.snapshot(&opts).await?;
         let found = resolve_text(&snap, q).map(|el| (el.cx, el.cy));
         state.save_snap(snap);
         return found.with_context(|| format!("element matching text {:?} not found in AT-SPI tree", q));
@@ -204,7 +212,9 @@ async fn resolve_target_coords(
     bail!("missing target ref, text, or x/y coordinates")
 }
 
-pub async fn translate_actions(state: &mut AppState, raw_actions: &[Value]) -> Result<Vec<Value>> {
+pub async fn translate_actions(state: &mut AppState, raw_actions: &[Value],
+    window: Option<&str>,
+) -> Result<Vec<Value>> {
     let mut out_list = Vec::with_capacity(raw_actions.len());
     for act in raw_actions {
         let obj = act
@@ -219,7 +229,7 @@ pub async fn translate_actions(state: &mut AppState, raw_actions: &[Value]) -> R
             let ref_id = obj.get("ref").and_then(|v| v.as_u64()).map(|n| n as usize);
             let target_txt = obj.get("target").and_then(|v| v.as_str());
             if ref_id.is_some() || target_txt.is_some() {
-                let (cx, cy) = resolve_target_coords(state, ref_id, target_txt).await?;
+                let (cx, cy) = resolve_target_coords(state, ref_id, target_txt, window).await?;
                 out_list.push(json!({
                     "t": "click",
                     "x": cx,
@@ -242,7 +252,7 @@ pub async fn translate_actions(state: &mut AppState, raw_actions: &[Value]) -> R
                 let ref_id = obj.get("ref").and_then(|v| v.as_u64()).map(|n| n as usize);
                 let text_q = obj.get("text").and_then(|v| v.as_str());
                 if ref_id.is_some() || (text_q.is_some() && !obj.contains_key("x")) {
-                    let (cx, cy) = resolve_target_coords(state, ref_id, text_q).await?;
+                    let (cx, cy) = resolve_target_coords(state, ref_id, text_q, window).await?;
                     out.insert("x".to_string(), json!(cx));
                     out.insert("y".to_string(), json!(cy));
                     out.insert("space".to_string(), json!("screen"));
@@ -454,6 +464,7 @@ pub async fn handle_act(state: &mut AppState, args: &Value) -> Result<Value> {
         .get("then_read")
         .and_then(|v| v.as_bool())
         .unwrap_or(true);
+    let window = args.get("window").and_then(|v| v.as_str());
     let then_screen = args
         .get("then_screen")
         .and_then(|v| v.as_bool())
@@ -468,7 +479,7 @@ pub async fn handle_act(state: &mut AppState, args: &Value) -> Result<Value> {
         .and_then(|v| v.as_u64())
         .unwrap_or(DEFAULT_QUALITY) as u8;
 
-    let translated = translate_actions(state, raw_actions).await?;
+    let translated = translate_actions(state, raw_actions, window).await?;
     let pre_snap = state.load_snap_if_needed().cloned();
     let pre_frame_id = state.skyd.last_frame_id;
 
@@ -535,7 +546,11 @@ pub async fn handle_act(state: &mut AppState, args: &Value) -> Result<Value> {
     );
 
     if then_read {
-        if let Ok(curr_snap) = state.atspi.snapshot(&ReadOptions::default()).await {
+        let opts = ReadOptions {
+            window: window.map(str::to_string),
+            ..ReadOptions::default()
+        };
+        if let Ok(curr_snap) = state.atspi.snapshot(&opts).await {
             let diff = diff_snapshots(pre_snap.as_ref(), &curr_snap);
             state.save_snap(curr_snap);
             summary.push('\n');
@@ -567,7 +582,8 @@ pub async fn handle_batch_screens(state: &mut AppState, args: &Value) -> Result<
     let mut total_ms = 0.0;
     let count = raw_actions.len();
 
-    let translated = translate_actions(state, raw_actions).await?;
+    let window = args.get("window").and_then(|v| v.as_str());
+    let translated = translate_actions(state, raw_actions, window).await?;
     for (idx, act) in translated.into_iter().enumerate() {
         let want_frame = every || idx + 1 == count;
         let (resp, step_ms) = state.skyd.act(&[act], want_frame, 640, 45).await?;
